@@ -1,5 +1,5 @@
 
-name: Deploy Connectoo Backend
+name: Connectoo CI/CD
 
 on:
   push:
@@ -15,16 +15,39 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+
+  ci:
+    name: Validate Code
     runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate Python Syntax
+        run: python -m compileall -q .
+
+  deploy:
+    name: Deploy Django API
+    runs-on: ubuntu-latest
+    needs: ci
+    timeout-minutes: 20
+
+    env:
+      VM_HOST: ${{ secrets.VM_HOST }}
+      VM_USERNAME: ${{ secrets.VM_USERNAME }}
+      VM_PORT: ${{ secrets.VM_PORT }}
 
     steps:
       - name: Configure SSH
         env:
           VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
           VM_HOST_KEY: ${{ secrets.VM_HOST_KEY }}
-          VM_HOST: ${{ secrets.VM_HOST }}
-          VM_PORT: ${{ secrets.VM_PORT }}
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
@@ -32,19 +55,12 @@ jobs:
           printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
 
-          if [ "$VM_PORT" = "22" ]; then
-            printf '%s %s\n' "$VM_HOST" "$VM_HOST_KEY" > ~/.ssh/known_hosts
-          else
-            printf '[%s]:%s %s\n' "$VM_HOST" "$VM_PORT" "$VM_HOST_KEY" > ~/.ssh/known_hosts
-          fi
+          printf '%s %s\n' "$VM_HOST" "$VM_HOST_KEY" \
+            > ~/.ssh/known_hosts
 
           chmod 600 ~/.ssh/known_hosts
 
-      - name: Deploy to VM
-        env:
-          VM_HOST: ${{ secrets.VM_HOST }}
-          VM_USERNAME: ${{ secrets.VM_USERNAME }}
-          VM_PORT: ${{ secrets.VM_PORT }}
+      - name: Verify SSH Connection
         run: |
           ssh -i ~/.ssh/deploy_key \
             -p "$VM_PORT" \
@@ -52,9 +68,82 @@ jobs:
             -o HostKeyAlgorithms=ssh-ed25519 \
             -o IdentitiesOnly=yes \
             -o BatchMode=yes \
-            "$VM_USERNAME@$VM_HOST" << 'EOF'
-              set -e
-              cd /root/django-api/python-connectoo
-              git pull --ff-only origin main
-              echo "Deployment successful"
+            "$VM_USERNAME@$VM_HOST" \
+            "echo SSH connection successful"
+
+      - name: Deploy Application
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p "$VM_PORT" \
+            -o StrictHostKeyChecking=yes \
+            -o HostKeyAlgorithms=ssh-ed25519 \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            "$VM_USERNAME@$VM_HOST" 'bash -s' <<'EOF'
+
+          set -euo pipefail
+
+          cd /root/django-api/python-connectoo
+
+          echo "===== PULL LATEST CODE ====="
+          git pull --ff-only origin main
+
+          echo "===== ACTIVATE VIRTUAL ENVIRONMENT ====="
+          source venv/bin/activate
+
+          echo "===== INSTALL DEPENDENCIES ====="
+          pip install --no-cache-dir -r requirements.txt
+
+          echo "===== VALIDATE DEPENDENCIES ====="
+          pip check
+
+          echo "===== DJANGO SYSTEM CHECK ====="
+          python manage.py check
+
+          echo "===== DATABASE MIGRATIONS ====="
+          python manage.py migrate --noinput
+
+          echo "===== COLLECT STATIC FILES ====="
+          python manage.py collectstatic --noinput
+
+          echo "===== RESTART SERVER ====="
+          systemctl restart connectoo
+
+          echo "===== VERIFY SERVER STATUS ====="
+          systemctl is-active --quiet connectoo
+
+          echo "===== VERIFY API ====="
+          curl --fail --silent --show-error \
+            --retry 5 \
+            --retry-delay 3 \
+            --retry-connrefused \
+            --max-time 15 \
+            http://127.0.0.1:8000/api/docs/ \
+            -o /dev/null
+
+          echo "===== DEPLOYMENT SUCCESSFUL ====="
+
           EOF
+
+      - name: Cleanup SSH Key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
+
+  verify:
+    name: Verify Public API
+    runs-on: ubuntu-latest
+    needs: deploy
+
+    steps:
+      - name: Test Public API
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+        run: |
+          curl --fail --silent --show-error \
+            --retry 5 \
+            --retry-delay 3 \
+            --max-time 15 \
+            "http://$VM_HOST/api/docs/" \
+            -o /dev/null
+
+          echo "API is working successfully"
