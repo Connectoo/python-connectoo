@@ -19,16 +19,42 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Configure SSH
+        env:
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+          VM_HOST_KEY: ${{ secrets.VM_HOST_KEY }}
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_PORT: ${{ secrets.VM_PORT }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          if [ "$VM_PORT" = "22" ]; then
+            printf '%s %s\n' "$VM_HOST" "$VM_HOST_KEY" > ~/.ssh/known_hosts
+          else
+            printf '[%s]:%s %s\n' "$VM_HOST" "$VM_PORT" "$VM_HOST_KEY" > ~/.ssh/known_hosts
+          fi
+
+          chmod 600 ~/.ssh/known_hosts
+
       - name: Deploy to VM
-        uses: appleboy/ssh-action@v1.2.2
-        with:
-          host: ${{ secrets.VM_HOST }}
-          username: ${{ secrets.VM_USERNAME }}
-          key: ${{ secrets.VM_SSH_KEY }}
-          port: ${{ secrets.VM_PORT }}
-          fingerprint: ${{ secrets.VM_FINGERPRINT }}
-          script: |
-            set -e
-            cd /root/django-api/python-connectoo
-            git pull --ff-only origin main
-            echo "Deployment successful"
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USERNAME: ${{ secrets.VM_USERNAME }}
+          VM_PORT: ${{ secrets.VM_PORT }}
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p "$VM_PORT" \
+            -o StrictHostKeyChecking=yes \
+            -o HostKeyAlgorithms=ssh-ed25519 \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            "$VM_USERNAME@$VM_HOST" << 'EOF'
+              set -e
+              cd /root/django-api/python-connectoo
+              git pull --ff-only origin main
+              echo "Deployment successful"
+          EOF
