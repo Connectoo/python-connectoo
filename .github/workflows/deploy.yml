@@ -1,0 +1,34 @@
+
+name: Deploy Connectoo Backend
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: connectoo-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy to VM
+        uses: appleboy/ssh-action@v1.2.2
+        with:
+          host: ${{ secrets.VM_HOST }}
+          username: ${{ secrets.VM_USERNAME }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          port: ${{ secrets.VM_PORT }}
+          fingerprint: ${{ secrets.VM_FINGERPRINT }}
+          script: |
+            set -e
+            cd /root/django-api/python-connectoo
+            git pull --ff-only origin main
+            echo "Deployment successful"
